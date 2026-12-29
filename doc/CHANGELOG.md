@@ -432,16 +432,20 @@ YM3812 の列の根拠:
 | KSL 1 / 2 の減衰（F-num 960、ブロック 4） | 12.0 / 6.0 dB | 6.0 / 12.0 dB |
 | NOTE-SEL | 0 で F-num の b9、1 で b8 | 効かない |
 | CYM の振れ幅（TOM の正弦波の振幅を1） | 2.00（`0x100`） | 1.42（`0x80`） |
-| リズム中の `0xB6`・`0xB8` の KEY ON（BD・TOM） | 鳴る（太鼓のビットと 0.1 dB 以内） | 鳴らない（-59 dB 以下） |
-| リズム中の TOM の EGT 1 | SL で留まる | 落ち続ける（EGT 0 と同じ） |
+| リズム中の `0xB6`-`0xB8` の KEY ON（5つの太鼓） | 鳴る（太鼓のビットと 0.2 dB 以内） | 鳴らない |
+| リズム中の EGT 1（5つの太鼓） | SL で留まる | 落ち続ける（EGT 0 と同じ） |
 
-`0xB7`（HH・SD）の KEY ON と、BD の EGT は測っていない（**未検証**）。HH・SD・CYM の EGT は、
-実物では SL 0 で鳴り続けることだけを見た。
+リズム中の KEY ON は、YM3812 Application Manual（20 ページ）が 0 にするよう求めている
+使い方なので、仕様どおりの曲では違いが出ない。
 
-jtopl に出ている課題は、KSL（jotego/jtopl#23）、CYM（jotego/jtopl#24）、NOTE-SEL
-（jotego/jtopl#21）。KSL と CYM は、上の測定を根拠に 2026-12-30 に出した。CSM と、リズムの
-2つは、同じ日の時点で見つからない。NOTE-SEL は、カートリッジの `history.md` にも既知の
-残差として載っている。
+jtopl に出ている課題は、KSL（jotego/jtopl#23）、CYM（jotego/jtopl#24）、リズムの2つ
+（jotego/jtopl#25）、NOTE-SEL（jotego/jtopl#21）。NOTE-SEL の向きの測定値は、#21 に書いた。
+CSM は、2026-12-30 の時点で見つからない。NOTE-SEL は、カートリッジの `history.md` にも
+既知の残差として載っている。
+
+上流の jtopl の `jtopl_acc.v` には、チャンネル 1〜3 のキャリアを 3・2・2 dB 下げる段もある
+（実物の YM3812 は9チャンネルとも同じ。jotego/jtopl#26）。カートリッジは
+`opl2_patch/jtopl_acc.v` に差し替えていてこの段を持たないので、本エンジンにも無い。
 
 KSL は、DSAemuEngine の OPL2EX が YM3812 と同じ向きなので、2つのエンジンで違う
 （**確認済み**。1オクターブの減衰が、本エンジンは KSL 1 で 1.55 dB、2 で 3.05 dB、

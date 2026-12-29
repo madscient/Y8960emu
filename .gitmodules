@@ -1,3 +1,3 @@
 [submodule "extern/ymfm"]
 	path = extern/ymfm
-	url = https://github.com/aaronsgiles/ymfm.git
+	url = https://github.com/madscient/ymfm-fix

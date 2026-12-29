@@ -5,8 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # -------------------------------------------------------
-#  ymfm サブモジュールのパス
-#  git submodule add https://github.com/aaronsgiles/ymfm extern/ymfm
+#  ymfm サブモジュール (https://github.com/madscient/ymfm-fix) のパス
 # -------------------------------------------------------
 set(YMFM_DIR "${CMAKE_SOURCE_DIR}/extern/ymfm/src" CACHE PATH "ymfm src dir")
 
@@ -17,6 +16,7 @@ add_library(Y8960emuEngine SHARED
     src/FmEngineApi.cpp
     src/opl2ex.cpp
     src/opllex.cpp
+    src/y8960_adpcm.cpp
     ${YMFM_DIR}/ymfm_opl.cpp
     ${YMFM_DIR}/ymfm_adpcm.cpp
     ${YMFM_DIR}/ymfm_pcm.cpp   # ymfm_opl.cpp内のymf278b(OPL4)が参照するpcm_engine実装。

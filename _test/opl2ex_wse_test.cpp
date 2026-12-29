@@ -9,9 +9,11 @@
 #include "FmEngine.h"
 #include "test_clocks.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <vector>
 
+// 正側のピークを 1 としたときの、負側のピーク。鳴っていなければ NaN
 static float minAfterAttack(bool wse) {
     FmEngine eng(48000);
     const uint32_t id = eng.addChipByName("OPL2EX", kTestClock);
@@ -22,15 +24,16 @@ static float minAfterAttack(bool wse) {
     eng.write(id, 0xA0, 0x44); eng.write(id, 0xB0, 0x32);
     std::vector<float> l(4800), r(4800);
     eng.generate(l.data(), r.data(), 4800);
-    return *std::min_element(l.begin() + 1000, l.end());
+    const auto mm = std::minmax_element(l.begin() + 1000, l.end());
+    return *mm.second > 0.02f ? *mm.first / *mm.second : NAN;
 }
 
 int main() {
     const float off = minAfterAttack(false);
     const float on  = minAfterAttack(true);
-    const bool okOff = off < -0.05f;
+    const bool okOff = off < -0.9f;
     const bool okOn  = on  > -0.01f;
-    std::printf("[%s] WSE=0: waveform select ignored (min=%.4f, expect < -0.05)\n", okOff ? "OK" : "FAIL", off);
+    std::printf("[%s] WSE=0: waveform select ignored (min=%.4f, expect < -0.9)\n", okOff ? "OK" : "FAIL", off);
     std::printf("[%s] WSE=1: half-sine selected    (min=%.4f, expect > -0.01)\n", okOn ? "OK" : "FAIL", on);
     return (okOff && okOn) ? 0 : 1;
 }

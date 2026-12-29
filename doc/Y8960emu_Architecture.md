@@ -1,187 +1,204 @@
 # Y8960emu アーキテクチャ設計書
 
-版: 1.3
+版: 2.0
 対象リポジトリ: `Y8960emu`
 
-本書は実装済みの最終アーキテクチャを説明する。開発経緯（バグ修正・設計変更の経緯）は
-`CHANGELOG.md` を参照。
+本書は実装済みの最終アーキテクチャを説明する。開発経緯（バグ修正・設計変更の経緯）と、
+RTL との突き合わせの結果は `CHANGELOG.md` を参照。
 
 ## 0. 参照資料
 
 | 資料 | 内容 |
 |---|---|
-| [Y8960_Cartridge](https://github.com/hra1129/Y8960_Cartridge) `doc/manual` | プログラマーズマニュアル(docx)。I/Oマップ・メモリマップの一次情報 |
-| 同 `doc/spec/Y8960_Specifications.xlsx` | レジスタ仕様(xlsx)。`OPLL-EX` / `OPL2+ADPCM` シートを使用（`ssg` / `dcsg` / `SCC` シートはスコープ外） |
+| [Y8960_Cartridge](https://github.com/hra1129/Y8960_Cartridge) `fpga/Y8960_Cartridge_TangPrimer25K` | RTL。仕様書に無い振る舞いと、仕様書と違う所は、これを正とする。合わせた版は `88f29ad` |
+| 同 `doc/spec/Y8960_Specifications.xlsx` | レジスタ仕様(xlsx)。`OPLL-EX` / `OPL2+ADPCM` シートを使用 |
 | [FMEngineTest](https://github.com/madscient/FMEngineTest) `docs/FmEngineApi.md` | 成果物DLLが準拠するC ABI仕様 |
 | 同 `include/FmEngineApi.h` | C ABIのヘッダの正本。本リポジトリの `src/FmEngineApi.h` はその写し（直接編集しない） |
-| [YMEngine](https://github.com/madscient/YMEngine)（madscient） | 標準ymfmチップをFmEngineApi準拠DLLにする実装。Layer 2〜4のテンプレートとして流用 |
-| [DSAemuEngine](https://github.com/madscient/DSAemuEngine)（madscient） | digital-sound-antiques系コアをFmEngineApi準拠DLLにする実装。`SSG`/`SCC`/`DCSG`を提供 |
-| `extern/ymfm`（aaronsgiles/ymfm, submodule） | コアDSP実装。OPL2(`ym3812`)/OPLL(`opll_base`, `opll_registers`)/ADPCM-B(`adpcm_b_engine`)を利用 |
+| [DSAemuEngine](https://github.com/madscient/DSAemuEngine)（madscient） | 同じチップ名 `OPL2EX` / `OPLLEX` を別のコアで提供するDLL。C ABI の応答をこれに揃える。ADPCM の実装の移植元 |
+| [YMEngine](https://github.com/madscient/YMEngine)（madscient） | 標準ymfmチップをFmEngineApi準拠DLLにする実装。`OPM` を提供 |
+| `extern/ymfm`（[madscient/ymfm-fix](https://github.com/madscient/ymfm-fix), submodule） | コアDSP実装。FM のエンジン(`fm_engine_base`)と、OPL2 / OPLL のレジスタの解釈を利用 |
 
-## 1. スコープ: SSG / DCSG / SCC は対象外
+RTL は GPL のコードを含む。本プロジェクトは RTL を振る舞いの情報としてだけ使い、
+コードも表も写さない。
 
-Y8960は OPLL・OPL2 の2ブロックについては YM2413/YM3812 に対して
-機能拡張（ADPCM-B追加、プリセット音色バンク切替）を行っているが、
-SSG・DCSG・SCCについてはそのような拡張が無く、単体のYM2149相当／
-SN76489相当／Konami SCC相当をそのまま搭載しているだけである
-(SSGは2回路搭載だが、これは「拡張」ではなく単純な複数搭載)。
+## 1. スコープ
 
-拡張のないチップをこのプロジェクトで再実装する意味は薄く、また
-[DSAemuEngine](https://github.com/madscient/DSAemuEngine) が
-FmEngineApi準拠のDLLとして `SSG` / `DCSG` / `SCC` のチップ名文字列を
-既に提供している（`extern/emu2149`, `extern/emu76489`, `extern/emu2212` を
-それぞれラップしたもの）。
-
-したがって、**SSG/DCSG/SCCの実装は本プロジェクトのスコープに含めない**。
-Y8960を使うアプリケーション側で、本プロジェクトの成果物DLLと
-DSAemuEngineのDLLの両方をロードし、`FmEngine_AddChip(handle, "SSG", ...)`
-のように使い分ける想定とする。
-
-なお、SSGはOPL2/OPLLと異なり実機のI/Oポート構成が非対称である点に注意
-（詳細は3節）。
-
-本プロジェクトが対象とするチップ種別は以下の2つ。
+対象は、Y8960 が YM3812 / YM2413 に独自の拡張をした2ブロックだけ。
 
 | Y8960機能ブロック | チップ名文字列 | 実装クラス |
 |---|---|---|
-| 拡張OPL2部 | `OPL2EX` | `ymfm::y8960opl2ex`（`ym3812`の合成 + `adpcm_b_engine`） |
-| 拡張OPLL部 | `OPLLEX` | `ymfm::y8960opllex`（`opllex_registers`という独自フォーク） |
+| 拡張OPL2部 | `OPL2EX` | `ymfm::y8960opl2ex` |
+| 拡張OPLL部 | `OPLLEX` | `ymfm::y8960opllex` |
+
+SSG・SCC・turboR PCM・1ビット音は DSAemuEngine（`SSGEX` / `SCCEX` / `TRPCM` /
+`KEYCLICK`）、OPM は YMEngine（`OPM`）が、どちらも FmEngineApi 準拠のDLLとして提供して
+いる。SSG と SCC に足された音量と定位のレジスタも、DSAemuEngine のチップが持つ。
+Y8960 を使うアプリケーションが、必要なDLLを併用する想定とする。
 
 ## 2. レイヤー構成
-
-YMEngineの3層構造に、Y8960固有の拡張チップ層を加えた4層構成。
 
 ```
 ┌─────────────────────────────────────────────┐
 │ Layer 4: FmEngineApi.cpp / .h / .def          │  ← DLL公開Cファサード（不透明ハンドル）
 ├─────────────────────────────────────────────┤
-│ Layer 3: FmEngine.h                           │  ← 複数チップ管理・SPSCキュー・ゲイン・ミックス
+│ Layer 3: FmEngine.h                           │  ← 複数チップ管理・排他・ゲイン・ミックス
 ├─────────────────────────────────────────────┤
-│ Layer 2: FmChip.h                             │  ← ChipType enum・FmChipImpl<T,Type>テンプレート
-│                                                │     ・LinearResampler
+│ Layer 2: FmChip.h                             │  ← チップごとのラッパー・外部メモリ・レート変換
 ├─────────────────────────────────────────────┤
-│ Layer 1: y8960opl2ex / y8960opllex            │  ← ymfm派生クラス（本リポジトリ src/ の担当範囲）
+│ Layer 1: y8960opl2ex / y8960opllex            │  ← チップ本体（opl2ex / opllex / y8960_adpcm / y8960_pan）
 ├─────────────────────────────────────────────┤
-│ Layer 0: extern/ymfm                          │  ← ym3812 / opll_base / adpcm_b_engine
+│ Layer 0: extern/ymfm                          │  ← fm_engine_base / fm_operator
 └─────────────────────────────────────────────┘
 ```
 
-Layer 2〜4はYMEngineの `FmChip.h` / `FmEngine.h` / `FmEngineApi.cpp` をベースに、
-`ChipType` enum と `FmChipImpl` 特殊化に `OPL2EX` / `OPLLEX`
-を追加したもの。`FmEngineApi.h` はFMEngineTestにある正本の写しで、宣言のうち
-`FmEngineApi.cpp` が定義した関数だけがエクスポートされる（4節）。
-`FmEngineApi.def` には同じ一覧を書いておく。
+## 3. Layer 1: チップ本体
 
-`FmEngine.h` の `generate()` は、キューに溜まった書き込みのうち同じチャンネルの
-キーオン/オフ状態を再び変える書き込みが来たとき、その書き込みを保留し、前の状態の
-まま約2ms分を生成してから適用する。保留中の生成は `generate()` の呼び出しをまたいで
-数え、後続の書き込みも順序を保って待たせる。このため衝突が多いときや呼び出しが
-細かいときは、書き込みの適用が衝突1回につき最大約2ms遅れて累積する（未観測の
-キー状態を捨てないことを、タイミングの正確さより優先している）。ymfm はキー状態をサンプル生成時にしか
-エンベロープへ反映しないため、これが無いと1バッファ内の KEY OFF → KEY ON で
-KEY OFF が無視される。どの書き込みがどのチャンネルのキー状態を変えるかは
-`FmChipImpl::keyOnTransitionMask()` がチップ種別ごとに判定する
-（メロディ ch0-8 とリズム5楽器を別々のチャンネルとして扱う）。
+### 3.1 共通の方針
 
-## 3. Layer 1: 派生クラス設計
+- レジスタの意味、演算子の出力の桁、出力の合成、定位、リズムの位相とノイズ、
+  リセット直後の LFO とノイズの状態は、RTL に合わせる。
+- エンベロープと位相の刻みは ymfm-fix のものを使う。ymfm-fix は実チップの測定に
+  合わせてあり、RTL のエンベロープとは、段が進む時刻が少し違う。
+- ymfm のレジスタの解釈クラス（`opl_registers_base<2>` / `opll_registers`）は、
+  内部状態が private で継承では変えられないので、フォークして
+  `opl2ex_registers` / `opllex_registers` にしてある。`ymfm_opl.cpp` の static 関数と
+  OPLL 専用のエンベロープの特殊化も外から使えないので、同じ計算を写してある。
+  **サブモジュールを上げるときは、写した関数の差分を見て揃える。**
+- チップは `fm_engine_base` から1チャンネルずつ標本を取り出し、定位を掛けて足す。
+  リズムの音は `debug_operator()` / `debug_channel()` で演算子を直接引いて作る。
+  足した結果は 16bit で飽和させる。
 
-### 3.1 y8960opl2ex（拡張OPL2部 = OPL2 + ADPCM-B）
+演算子の出力は `fm_operator<…>::compute_volume` を特殊化して作る。ymfm の 14bit の
+値のうち RTL の演算子が持つ桁だけを残し、負の値を1の補数にする。このため、鳴って
+いない演算子も負の半周期には −1 を出す（OPL2EX）。
 
-- ymfmの `ym3812` を**合成**（継承ではない）で保持し、`adpcm_b_engine` も合成で追加。
-  Y8950（OPL + ADPCM-B）と同型の構成をOPL2ベースで実現したもの。
-  `ym3812` の公開API（`write_address`/`write_data`/`write`/`read_status`/`read`/`generate`）
-  のみを経由して操作し、ymfm内部の `fm_engine_base<opl_registers_base<N>>` には
-  直接アクセスしない（理由は`CHANGELOG.md`参照）。
-- レジスタ `0x07`, `0x09-0x12`, `0x15-0x17` をADPCM-B系として横取りし、
-  それ以外は `ym3812` にそのまま委譲する。これは `ymfm::y8950` の実装
-  （`ymfm_opl.cpp`）と同一の配置で、`OPL2+ADPCM` シートの記載内容とも整合する
-  （`0x13`以降のうち未使用領域は「廃止」表記のため対応不要）。
-- I/Oポート: `7FECh/7FEDh`(OPL2-2), `7FEEh/7FEFh`(OPL2-1) の2系統×Addr/Data。
-  実機は2回路搭載のため、`FmEngine_AddChip(handle, "OPL2EX", ...)` を
-  2回呼んで2インスタンスを作り、アプリ側はどちらのポートに書かれたかで
-  `chip_id`を振り分ける（`SetGain`によるパン設定もこの単位で行える）。
-- ADPCM-Bメモリは `FmEngine_SetMemory` にメモリの名前 `ADPCM_B` を指定して外部から
-  供給される（`ymfm_interface::ymfm_external_read/write` 経由、
-  YMEngineの `MemoryYmfmInterface` パターンを流用）。渡されたポインタを複製せずに
-  参照し、チップからの書き込みは捨てる。
+### 3.2 y8960_pan（定位）
 
-### 3.2 y8960opllex（拡張OPLL部）
+8bit の値を左右の倍率（1/256 刻み）にする。1 が左端、128 が中央、255 が右端で、間は
+等パワー。0 は 1 と同じ。表は式から作る。
 
-`ymfm::opll_registers` の `m_instdata`/`m_chinst`/`m_opinst` は `private` かつ
-関連アクセサが非virtualなため、単純継承でチャンネルごとに異なる音色バンクを
-持たせることはできない（詳細は`CHANGELOG.md`のv1→v2設計変更の項を参照）。
+### 3.3 y8960opl2ex（拡張OPL2部）
 
-そのため `opll_registers` を丸ごとフォークした `opllex_registers` を実装し、
-以下を追加した。
+| レジスタ | 行き先 |
+|---|---|
+| `0x07`, `0x09`-`0x0C`, `0x0F`-`0x12` | `y8960_adpcm` |
+| `0x08` | `y8960_adpcm`（64K / ROM）。CSM と NOTE-SEL は効かない |
+| `0x04` | FM と ADPCM の両方（IRQ のリセットと覆い） |
+| `0xF6`-`0xFE`, `0xFF` | FM の ch0-8 の定位、ADPCM の定位 |
+| それ以外 | FM |
 
-- **チャンネルごとのBANK選択を保持**する `m_channel_bank[CHANNELS]`。
-  新設レジスタ `0x40`-`0x48`（ch0-ch8に対応、`OPLL-EX`シート記載）への
-  書き込みで更新する。
-- **4バンク分の音色テーブルを同時に保持**する `m_bank_instdata[4][INSTDATA_SIZE]`
-  （`ymfm::opll_registers`は1テーブルのみ保持する設計だった点を変更）。
-- 音色キャッシュ計算 (`cache_operator_data()`) 時に、
-  「そのチャンネルが選んでいるバンクのテーブル」(`ch_bank(choffs)`)を参照する。
-  リズムチャンネル（ch6-8, リズムモード時）も同じロジックを分岐せず共通で使う。
+`opl2ex_registers` が `opl_registers_base<2>` と違うのは、上の定位のほか、
+`0x01` は WSE だけが効くこと、KSL の 1 と 2 の傾きが入れ替わっていること、リズムモードの
+ch6-8 で `0xB6`-`0xB8` の KEY ON と EGT が効かないこと。
 
-これにより、チャンネルごとに異なるバンク（OPLL/OPLL-X/OPLL-P/VRC7）を
-**同時に**選択・再生できる。`opllex.cpp`内の数式（ノイズ/LFO、フェーズステップ計算）は
-`ymfm::opl_registers_base`系が使う計算式と同一だが、該当関数がymfm側で
-static/非公開inline定義のため直接流用できず、同一の計算式を本ファイル内に
-コピーしている（ymfmサブモジュール自体は無改造）。
+リズムの HH・SD・CYM は、位相を次のものから作る。RTL のスロットの順番と、位相を取り込む
+時点から決まる。
 
-プリセット音色データはコンストラクタが4バンク分自動設定する
-（出典・ライセンスはREADME参照）。
+| 音 | 使う位相 |
+|---|---|
+| HH | 1標本前の HH の位相と、2標本前の CYM の位相、ノイズ |
+| SD | 1標本前の HH の位相の bit8 とノイズ |
+| CYM | 1標本前の HH の位相と、1標本前の CYM の位相。基準は `0x80` |
 
-I/Oポートは `7FF2h/7FF3h`(OPLL2), `7FF4h/7FF5h`(OPLL1) の2系統×Addr/Data。
-OPL2部と同様、実機は2回路搭載のため `AddChip` を2回呼ぶ。
+ADPCM は、復号・線形補間・低域通過（25タップ）した値に定位を掛け、1/8 にして FM に
+足す。
 
-## 4. Layer 2〜4: DLL側の設計
+### 3.4 y8960_adpcm（ADPCM-B）
 
-YMEngineの実装をベースラインとしている。本DLLでの構成は以下のとおり。
+サンプルメモリは 256KB の番地空間で、実体は外から `set_regions()` で渡す区画の表。
+どの区画にも入らない番地は、読むと 0、書くと捨てる。DSAemuEngine の
+`src/y8960/Y8960Opl2exAdpcm.{h,c}` を C++ に移したもので、振る舞いを変えるときは
+両方を見る。
 
-- `FmChip.h` の `ChipType` enumに `OPL2EX`, `OPLLEX` を追加。
-- **出力ミキシング方針**: 実機はチップ外側に独立したデジタルミキサーを持ち、
-  機能ブロックごとにパンポットを指定する設計であるため、各`FmChip`インスタンスは
-  内部でモノラル(L=R)を生成するだけにとどめ、実際のパン/ゲインは呼び出し側が
-  `FmEngine_SetGain(handle, chip_id, gain_l, gain_r)` で指定する。
-  拡張OPL2部・拡張OPLL部はいずれも実機側が独立したI/Oポート対を2組
-  （-1/-2）持つため、`AddChip`を2回呼んで得た2つの`chip_id`にそれぞれ
-  `SetGain`すればよい（1インスタンスに複数回路を内包していないため、
-  この方式がそのまま機能する）。
+### 3.5 y8960opllex（拡張OPLL部）
+
+- 音色バンク（`0x40`-`0x48`）はチャンネルごとに持つ。`cache_operator_data()` が、
+  チャンネルの選んでいるバンクの表を引くので、異なるバンクを同時に鳴らせる。
+  リズムチャンネルも分岐せず同じ経路を通る。
+- `0x10` 以降の番地は、下位4bit が 9-F のとき ch0-6 のミラーになる
+  （`decode_address()`）。`0x40` と `0x50` の組も同じ。
+- YM2413 の MO と RO は別々の端子で、カートリッジは RO を逆相で足す。リズムの符号は
+  メロディと逆になる。
+- HH の位相は、CYM の1標本前の位相と混ぜる。さらに bit5-1 だけは、混ぜた結果の
+  1標本前の値から作る。
+
+音色データはコンストラクタが4バンク分を設定する（出典・ライセンスは README 参照）。
+
+## 4. Layer 2: FmChip.h
+
+- `FmChipBase<ChipImpl>` が、書き込み・レート変換・スケーリングの共通部分。
+  `Opl2exChip` / `OpllexChip` が、外部メモリと KEY ON の解釈を足す。
+- **スケール**: チップの出力（RTL と同じ単位、16bit で飽和）を 1/65536 倍する。
+  1チップの飽和が 0.5 になる。`OPL2EX` は DSAemuEngine と同じ音量になる。
+- **レート変換** (`LinearResampler`): 線形補間。補間に使う2標本と位相を持ち越し、
+  必要になった標本だけをチップから取り出す。`Generate` をどう区切っても出力は同じ。
+- **外部メモリ** (`AdpcmMemory`): チップ自身の 256KB の RAM と、割り当ての表を持つ。
+  割り当てが1つも無い間は RAM が、ある間は割り当てだけがチップから見える。
+  チップが持つ外部メモリの名前は `chipMemories()` の表で決まり、表の添字が
+  `FmEngine_GetMemoryName` の index になる。
 - **クロック**: 既定のクロックは持たない。`createChip()` / `createChipByName()` は
-  clock が 0 なら `nullptr` を返し、`FmEngine_AddChip` は `FM_ERR_INVALID_ARG` を返す。
-- **エクスポートする関数**: 必須の11関数と、外部メモリの3関数
-  （`FmEngine_GetMemoryCount` / `FmEngine_GetMemoryName` / `FmEngine_SetMemory`）。
-  部位ごとのゲインの4関数と `FmEngine_SetMemoryEx` はヘッダに宣言があるが、
-  定義しておらず、エクスポートしない（仕様上は任意）。どちらのチップも出力が
-  1系統なので、部位を持たない。
-- **外部メモリ**: チップが持つ外部メモリは `FmChip.h` の `chipMemories()` の表で
-  決まり、表の添字が `FmEngine_GetMemoryName` の index になる。今あるのは
-  OPL2EX の `ADPCM_B` だけで、OPLLEX は持たない。OPL2EX は仕様書の表に無い
-  チップなので名前はエンジンが決めるが、同じチップ名を提供するDSAemuEngineと
-  揃えてある。
-  OPLLexの拡張音色ROMは現状コンパイル時埋め込みのみで、
-  `FmEngineApi`層からの動的差し替え経路は未整備（README「未対応・既知の課題」参照）。
+  clock が 0 なら `nullptr` を返す。
+- **タイマと IRQ**: 音に影響せず、C ABI から見えないので動かさない。
 
-## 5. ディレクトリ構成
+## 5. Layer 3: FmEngine.h
+
+- 1つの mutex がチップ・ゲイン・待っている書き込みのすべてを守る。`generate()` は
+  256サンプルごとに手放す。
+- `write()` は原則その場でチップに書く。
+
+### KEY OFF と KEY ON の重なり
+
+ymfm はキー状態をサンプル生成時にしかエンベロープへ反映しない。標本を作らないまま同じ
+演算子に KEY OFF → KEY ON を書くと、KEY OFF が無視される。これを防ぐため、まだ観測されて
+いない変化に重なる書き込みが来たら待ち行列に入れ、前の状態のまま約2ms 分を生成してから
+適用する。
+
+- 重なりは演算子単位で見る。書き込みで KEY ON/OFF が変わる演算子は、
+  `FmChip::keyTransition()` がメロディとリズムのレジスタから計算する。
+  和音や、同時に鳴る打楽器は重ならない。
+- 待っている間は、後続の FM の書き込みも順序を保って並ばせる。待ちは `generate()` の
+  呼び出しをまたいで数える。重なりが多いと、適用が1回につき最大約2ms 遅れて累積する
+  （未観測の状態を捨てないことを、タイミングの正確さより優先している）。
+- 出力レートがチップより高いと、`generate()` を呼んでもチップが進まないことがある。
+  観測済みとみなすのは、チップが1標本以上進んだときだけ。
+- ADPCM のレジスタ（`FmChip::isImmediate()`）は待たない。`FM_ACCESS_RAM` のブロックは、
+  `FmEngine_Write` から戻った時点で書き換わっている。
+
+## 6. Layer 4: C ファサード
+
+- ヘッダが宣言する19関数をすべてエクスポートする。`FmEngineApi.def` に同じ一覧を書いて
+  おく。
+- 仕様に定めの無い応答は DSAemuEngine に揃える。引数の検査の順序も同じ
+  （`FmEngine_AddChip` は、名前の照合より先に、空の引数と clock 0 を見る）。
+- どちらのチップも出力の端子が1組なので、部位を持たない。
+- `OPL2EX` は仕様書の外部メモリの表に無いチップで、名前はエンジンが決める。
+  DSAemuEngine と揃えて `ADPCM_B` にしてある。
+- 例外は C の呼び出し側へ漏らさず、`FM_ERR_ALLOC` / `FM_ERR_UNAVAILABLE` にする。
+
+## 7. ディレクトリ構成
 
 ```
 Y8960emu/
 ├── extern/
-│   └── ymfm/                      (submodule)
+│   └── ymfm/                      (submodule: ymfm-fix)
 ├── src/
 │   ├── opl2ex.h/.cpp              拡張OPL2部
 │   ├── opllex.h/.cpp              拡張OPLL部
+│   ├── y8960_adpcm.h/.cpp         拡張OPL2部の ADPCM-B
+│   ├── y8960_pan.h                定位
 │   ├── FmChip.h                   Layer2: チップラッパー
 │   ├── FmEngine.h                 Layer3: 複数チップ管理
-│   ├── FmEngineApi.h/.cpp/.def/.rc Layer4: DLL公開Cファサード
+│   └── FmEngineApi.h/.cpp/.def/.rc Layer4: DLL公開Cファサード
 ├── _test/
-│   ├── smoke_test.cpp             DLL経由の動作確認テスト
-│   ├── chip_clock_test.cpp        クロック 0 の拒否と、渡したクロックが届くことの回帰テスト
-│   ├── test_clocks.h              テストがチップに渡すクロック
-│   ├── opllex_bank_test.cpp       拡張OPLLのチャンネル独立バンク回帰テスト
-│   ├── keyoff_retrigger_test.cpp  短間隔 KEY OFF → KEY ON の回帰テスト
-│   └── opl2ex_wse_test.cpp        拡張OPL2の波形選択が WSE に従うことの回帰テスト
+│   ├── smoke_test.cpp             DLL の全関数の応答、定位、音量、外部メモリ
+│   ├── rtl_vector_test.cpp        RTL の出力との標本ごとの一致
+│   ├── rtl_vectors.h              上の期待値（RTL のシミュレーションの出力）
+│   ├── stream_test.cpp            Generate の区切り方によらず同じ波形が出ること
+│   ├── keyoff_retrigger_test.cpp  続けて書いた KEY OFF → KEY ON
+│   ├── chip_clock_test.cpp        クロック 0 の拒否と、渡したクロックが届くこと
+│   ├── opllex_bank_test.cpp       拡張OPLLのチャンネル独立バンク
+│   ├── opl2ex_wse_test.cpp        拡張OPL2の波形選択が WSE に従うこと
+│   └── test_clocks.h              テストがチップに渡すクロック
 ├── doc/
 │   ├── CHANGELOG.md
 │   └── Y8960emu_Architecture.md   (本書)
